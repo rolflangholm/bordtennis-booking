@@ -59,7 +59,8 @@ async function fetchUnpaid() {
 const winnersOf = (r) => (r.winner === 'A' ? r.team_a : r.team_b);
 const losersOf = (r) => (r.winner === 'A' ? r.team_b : r.team_a);
 const scoreText = (r) => (r.score_a == null ? '' : `${r.score_a}–${r.score_b}`);
-const canEdit = (r) => Boolean(tokens.forResult(r));
+// Alle må rette resultater og krydse af – vi stoler på hinanden.
+const canEdit = () => true;
 const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 let lastResults = [];
@@ -293,11 +294,7 @@ async function saveResult(e) {
     $$('.team-pick').forEach(bounce);
     return;
   }
-  const token = tokens.forMatch(c.bookingId) || (c.result && tokens.forResult(c.result));
-  if (!token) {
-    toast('Kun spillerne i kampen kan indtaste resultatet. Har du valgt dit navn under "Hvem er du?"?', true);
-    return;
-  }
+  const token = tokens.forMatch(c.bookingId) || (c.result && tokens.forResult(c.result)) || null;
   if (!c.teamA.length || !c.teamB.length) {
     toast('Begge hold skal have mindst én spiller', true);
     return;
@@ -314,9 +311,13 @@ async function saveResult(e) {
       p_score_b: sbv,
       p_team_a: c.teamA,
       p_team_b: c.teamB,
+      // Er bookingen væk (aflyst/ryddet op), rettes resultatet direkte.
+      p_result_id: c.bookingId ? null : c.result?.id ?? null,
     });
-    tokens.results[r.id] = token;
-    tokens.save();
+    if (token) {
+      tokens.results[r.id] = token;
+      tokens.save();
+    }
     $('#resultDialog').close();
     const score = r.score_a == null ? null : [Math.max(r.score_a, r.score_b), Math.min(r.score_a, r.score_b)];
     const me = (sb.myName() || '').toLowerCase();
@@ -485,7 +486,7 @@ function renderTable(rows) {
 
 function debtItem(r, d, { withDate = false } = {}) {
   const edit = canEdit(r);
-  const tip = edit ? '' : 'title="Kun spillerne i kampen kan krydse af"';
+  const tip = '';
   return `<li class="debt${d.paid ? ' is-paid' : ''}">
     ${drinkSvg(d.stake, { size: 30 })}
     <span class="debt-who"><span><button type="button" class="name-link" data-player-card="${esc(d.debtor)}"><b>${esc(d.debtor)}</b></button> <i>→</i> <button type="button" class="name-link" data-player-card="${esc(d.creditor)}">${esc(d.creditor)}</button></span>${withDate ? `<small>${esc(fmt.tiny(parseDate(r.date)))} · ${r.start}</small>` : ''}</span>
@@ -507,7 +508,7 @@ function resultItem(r) {
         <span class="res-score">${s || 'vs'}</span>
         <span class="t${aWin ? '' : ' win'}">${aWin ? '' : '🏆 '}${teamName(r.team_b)}</span>
       </div>
-      ${edit && r.booking_id ? `<button type="button" class="icon-btn" data-edit-result="${r.id}" title="Ret resultat">✎</button>` : ''}
+      ${edit ? `<button type="button" class="icon-btn" data-edit-result="${r.id}" title="Ret resultat">✎</button>` : ''}
     </div>
     ${
       r.debts.length

@@ -499,10 +499,14 @@ $$;
 -- Gem eller ret resultatet. Alle fire spillere og bookeren må – også efter kampen.
 -- p_debts: [{"debtor": "Rolf", "creditor": "Henrik", "stake": "monster"}, …] (tom liste = ingen drik).
 -- p_team_a/p_team_b: valgfrit; retter hvem der spillede (navne fra spillerlisten).
+-- Alle må indtaste og rette (vi stoler på hinanden); p_token ignoreres og findes kun for kompatibilitet.
+-- p_result_id: ret et resultat, hvis booking ikke findes længere (aflyst eller ryddet op).
+drop function if exists public.save_result(uuid, text, text, jsonb, int, int, text[], text[]);
 create or replace function public.save_result(
   p_booking_id uuid, p_token text, p_winner text, p_debts jsonb,
   p_score_a int default null, p_score_b int default null,
-  p_team_a text[] default null, p_team_b text[] default null
+  p_team_a text[] default null, p_team_b text[] default null,
+  p_result_id uuid default null
 )
 returns json language plpgsql security definer
 set search_path = public
@@ -525,14 +529,18 @@ declare
   i int;
 begin
   perform pg_advisory_xact_lock(hashtext('bordtennis-booking'));
-  select * into b from bookings where id = p_booking_id;
-  if not found then raise exception 'Bookingen findes ikke'; end if;
   if p_winner is null or p_winner not in ('A', 'B') then raise exception 'Vælg hvem der vandt'; end if;
-
-  select * into old_r from results where booking_id = b.id;
-  if not coalesce(p_token = any (_bt_match_tokens(b.id)), false)
-     and not (old_r.id is not null and _bt_can_edit(old_r, p_token)) then
-    raise exception 'Kun spillerne i kampen kan indtaste og rette resultatet';
+  if p_booking_id is not null then
+    select * into b from bookings where id = p_booking_id;
+    if not found then raise exception 'Bookingen findes ikke'; end if;
+    select * into old_r from results where booking_id = b.id;
+  else
+    -- Resultat uden booking: holdene fra resultatet bruges som "pladser".
+    select * into old_r from results where id = p_result_id;
+    if not found then raise exception 'Resultatet findes ikke'; end if;
+    b.date := old_r.date;
+    b.start := old_r.start;
+    b.seats := array[old_r.team_a[1], old_r.team_a[2], old_r.team_b[1], old_r.team_b[2]];
   end if;
   if b.date + b.start > _bt_now() then raise exception 'Kampen er ikke gået i gang endnu'; end if;
 
@@ -574,7 +582,7 @@ begin
       sec.claimed[i] := false;
     end if;
   end loop;
-  if v_new_seats is distinct from b.seats then
+  if b.id is not null and v_new_seats is distinct from b.seats then
     update bookings set seats = v_new_seats where id = b.id;
     update booking_secrets set seat_tokens = sec.seat_tokens, claimed = sec.claimed where booking_id = b.id;
   end if;
@@ -594,12 +602,18 @@ begin
     raise exception 'Højst 8 drikke pr. kamp';
   end if;
 
-  insert into results (booking_id, date, start, team_a, team_b, winner, score_a, score_b)
-  values (b.id, b.date, b.start, v_a, v_b, p_winner, p_score_a, p_score_b)
-  on conflict (booking_id) do update set
-    team_a = excluded.team_a, team_b = excluded.team_b, winner = excluded.winner,
-    score_a = excluded.score_a, score_b = excluded.score_b, updated_at = now()
-  returning * into r;
+  if b.id is not null then
+    insert into results (booking_id, date, start, team_a, team_b, winner, score_a, score_b)
+    values (b.id, b.date, b.start, v_a, v_b, p_winner, p_score_a, p_score_b)
+    on conflict (booking_id) do update set
+      team_a = excluded.team_a, team_b = excluded.team_b, winner = excluded.winner,
+      score_a = excluded.score_a, score_b = excluded.score_b, updated_at = now()
+    returning * into r;
+  else
+    update results set team_a = v_a, team_b = v_b, winner = p_winner, score_a = p_score_a, score_b = p_score_b,
+      updated_at = now()
+    where id = old_r.id returning * into r;
+  end if;
 
   -- Behold "betalt" på gæld, der er uændret.
   select jsonb_agg(jsonb_build_object('p', position, 'd', lower(debtor), 'c', lower(creditor), 's', stake))
@@ -619,12 +633,14 @@ begin
       jsonb_build_object('p', rec.i, 'd', lower(v_debtor), 'c', lower(v_creditor), 's', rec.d ->> 'stake')), false));
   end loop;
 
-  insert into result_secrets (result_id, editor_tokens) values (r.id, _bt_match_tokens(b.id))
-  on conflict (result_id) do update set editor_tokens = excluded.editor_tokens;
+  if b.id is not null then
+    insert into result_secrets (result_id, editor_tokens) values (r.id, _bt_match_tokens(b.id))
+    on conflict (result_id) do update set editor_tokens = excluded.editor_tokens;
+  end if;
   return _bt_result_public(r);
 end $$;
 
--- Sæt kryds ved "betalt / taget fra køleskabet" for én drik. Spillerne i kampen.
+-- Sæt kryds ved "betalt" for én drik. Alle må (p_token ignoreres).
 create or replace function public.set_debt_paid(p_debt_id uuid, p_token text, p_paid boolean)
 returns json language plpgsql security definer
 set search_path = public
@@ -636,7 +652,6 @@ begin
   perform pg_advisory_xact_lock(hashtext('bordtennis-booking'));
   select res.* into r from results res join result_debts x on x.result_id = res.id where x.id = p_debt_id;
   if not found then raise exception 'Findes ikke længere'; end if;
-  if not _bt_can_edit(r, p_token) then raise exception 'Kun spillerne i kampen kan krydse af'; end if;
   select * into d from result_debts where id = p_debt_id;
   if d.paid is distinct from coalesce(p_paid, false) then
     update result_debts set paid = coalesce(p_paid, false) where id = p_debt_id;
@@ -645,7 +660,7 @@ begin
   return _bt_result_public(r);
 end $$;
 
--- Slet et resultat. Spillerne i kampen.
+-- Slet et resultat. Alle må (p_token ignoreres).
 create or replace function public.delete_result(p_result_id uuid, p_token text)
 returns json language plpgsql security definer
 set search_path = public
@@ -655,7 +670,6 @@ declare
 begin
   select * into r from results where id = p_result_id;
   if not found then raise exception 'Findes ikke længere'; end if;
-  if not _bt_can_edit(r, p_token) then raise exception 'Kun spillerne i kampen kan slette resultatet'; end if;
   delete from results where id = p_result_id;
   return json_build_object('ok', true);
 end $$;
@@ -707,7 +721,7 @@ grant execute on function
   public.join_seat(uuid, int, text),
   public.leave_seat(uuid, int, text),
   public.cancel_booking(uuid, text),
-  public.save_result(uuid, text, text, jsonb, int, int, text[], text[]),
+  public.save_result(uuid, text, text, jsonb, int, int, text[], text[], uuid),
   public.add_player(text),
   public.set_debt_paid(uuid, text, boolean),
   public.delete_result(uuid, text),
@@ -728,7 +742,7 @@ begin
       public.join_seat(uuid, int, text),
       public.leave_seat(uuid, int, text),
       public.cancel_booking(uuid, text),
-      public.save_result(uuid, text, text, jsonb, int, int, text[], text[]),
+      public.save_result(uuid, text, text, jsonb, int, int, text[], text[], uuid),
       public.add_player(text),
       public.set_debt_paid(uuid, text, boolean),
       public.delete_result(uuid, text),

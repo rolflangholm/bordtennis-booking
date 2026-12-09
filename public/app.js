@@ -78,10 +78,12 @@ function forgetSeat(id, seat) {
 
 // ───── Dage ─────
 
+// Dagene i overblikket: de sidste 2 uger (til at rette kampe) og de kommende dage (til at booke).
+const DAYS_BACK = 14;
 function buildDays() {
   const days = [];
   const d = new Date();
-  for (let i = 0; i <= state.config.daysAhead; i++) {
+  for (let i = -DAYS_BACK; i <= state.config.daysAhead; i++) {
     const day = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i);
     const weekend = day.getDay() === 0 || day.getDay() === 6;
     if (weekend && !state.config.weekends) continue;
@@ -93,9 +95,11 @@ function buildDays() {
 function dayLabel(day) {
   const today = isoDate(new Date());
   const tomorrow = isoDate(new Date(Date.now() + 864e5));
+  const yesterday = isoDate(new Date(Date.now() - 864e5));
   const iso = isoDate(day);
   if (iso === today) return 'I dag';
   if (iso === tomorrow) return 'I morgen';
+  if (iso === yesterday) return 'I går';
   return day.toLocaleDateString('da-DK', { weekday: 'short' }).replace('.', '');
 }
 
@@ -103,10 +107,15 @@ function renderDays() {
   $('#days').innerHTML = state.days
     .map((day) => {
       const iso = isoDate(day);
-      return `<button type="button" data-date="${iso}" aria-pressed="${iso === state.date}">
+      const past = iso < isoDate(new Date());
+      return `<button type="button" data-date="${iso}" aria-pressed="${iso === state.date}"${past ? ' class="past-day"' : ''}>
         ${esc(dayLabel(day))}<small>${day.getDate()}/${day.getMonth() + 1}</small></button>`;
     })
     .join('');
+  // Rul dagslisten, så den valgte dag står i midten (de tidligere dage ligger til venstre).
+  const strip = $('#days');
+  const sel = strip.querySelector('[aria-pressed="true"]');
+  if (sel) strip.scrollLeft = sel.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + sel.offsetWidth / 2;
 }
 
 // Den første bookbare dag efter i dag.
@@ -143,14 +152,18 @@ const hasTeams = (b) => b.seats.slice(0, 2).some(Boolean) && b.seats.slice(2).so
 
 function renderSlots() {
   const hidePast = $('#hidePast').checked;
-  const visible = state.slots.filter((s) => !(hidePast && s.past && !isNow(s)));
+  const pastDay = state.date < isoDate(new Date());
+  // På en tidligere dag vises kun de kampe, der blev spillet, så man kan indtaste eller rette resultatet.
+  const visible = pastDay
+    ? state.slots.filter((s) => s.booking)
+    : state.slots.filter((s) => !(hidePast && s.past && !isNow(s)));
   const day = state.days.find((d) => isoDate(d) === state.date);
   $('#dayTitle').textContent = day
     ? day.toLocaleDateString('da-DK', { weekday: 'long', day: 'numeric', month: 'long' })
     : state.date;
 
   if (!visible.length) {
-    $('#slots').innerHTML = `<li class="slot"><span></span><span class="freetext">Ikke flere tider i dag – vælg en anden dag.</span></li>`;
+    $('#slots').innerHTML = `<li class="slot"><span></span><span class="freetext">${pastDay ? 'Ingen kampe denne dag.' : 'Ikke flere tider i dag – vælg en anden dag.'}</span></li>`;
     return;
   }
 
@@ -182,7 +195,7 @@ function renderSlots() {
       const owner = isOwner(b);
       const cancel = owner && !slot.started ? `<button type="button" class="link" data-cancel="${b.id}">Aflys</button>` : '';
       const resultBtn =
-        tokens.isPlayer(b.id) && slot.started && hasTeams(b)
+        slot.started && hasTeams(b)
           ? `<button type="button" class="${result ? 'link' : 'primary small'}" data-result-slot="${slot.start}">${result ? 'Ret resultat' : '🏆 Resultat'}</button>`
           : '';
       return `<li class="${cls}">${time}
@@ -203,7 +216,7 @@ function renderStatus() {
   const t = nowHHMM();
   const { openTime, closeTime } = state.config;
   const idx = slots.findIndex((s) => s.start <= t && t < s.end);
-  const isTodayOpenDay = state.days.length && isoDate(state.days[0]) === isoDate(new Date());
+  const isTodayOpenDay = state.days.some((d) => isoDate(d) === isoDate(new Date()));
 
   let html;
   let cls = 'status';
@@ -618,9 +631,9 @@ function renderRules() {
       'Scoreboard',
       [
         'Vi spiller om <b>hvid Monster</b> og <b>Arla Protein kakao</b>. Hver taber giver en drik til en vinder, fx Rolf → Henrik: Monster og Bo → Dennis: Protein kakao. Vil I bare spille for æren, så vælg <b>Ingen drik</b>.',
-        '<b>Alle fire spillere</b> og bookeren kan indtaste, rette og slette resultatet – også efter kampen. Står der et forkert navn på holdet, så ret det under <b>Ret hvem der spillede</b>.',
-        'Siden genkender dig på dit navn under <b>Hvem er du?</b>: står dit navn i en kamp, får din browser lov til at rette den.',
-        'Når en drik er givet, sætter en af spillerne kryds i <b>Betalt</b> under <b>Udestående drikke</b>.',
+        '<b>Alle</b> kan indtaste, rette og slette resultater – også for kampe, der er spillet for længe siden. Vi stoler på hinanden. Står der et forkert navn på holdet, så ret det under <b>Ret hvem der spillede</b>.',
+        'Gå tilbage op til 2 uger i booking-overblikket (dagene til venstre for <b>I dag</b>) for at indtaste eller rette en kamp – eller brug ✎ på scoreboardet.',
+        'Når en drik er givet, kan <b>alle</b> sætte kryds i <b>Betalt</b> under <b>Udestående drikke</b>.',
       ],
     ],
     [
@@ -663,8 +676,9 @@ function tick() {
     state.days = buildDays();
     if (!state.date || state.date < today) {
       // Efter lukketid (eller på en lukket dag) åbner siden på næste dag med ledige tider.
-      const todayOpen = state.days.length && isoDate(state.days[0]) === today && nowHHMM() < state.config.closeTime;
-      const first = todayOpen ? state.days[0] : nextOpenDay() || state.days[0];
+      const todayDay = state.days.find((d) => isoDate(d) === today);
+      const todayOpen = todayDay && nowHHMM() < state.config.closeTime;
+      const first = todayOpen ? todayDay : nextOpenDay() || todayDay || state.days.at(-1);
       state.date = isoDate(first || new Date());
     }
     renderDays();

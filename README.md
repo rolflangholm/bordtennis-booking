@@ -13,7 +13,7 @@ Et lille bookingsystem til bordtennisrummet på kontoret. Slut med at stå og ve
 - **Scoreboard** med dag, uge, måned og alt: podie, stilling, kamphistorik og en fejring med konfetti, når et resultat gemmes
 - **Vi spiller om** hvid Monster og Arla Protein kakao. Hver taber giver en drik til en vinder (fx Rolf → Henrik: Monster, Bo → Dennis: Protein kakao), og hver drik har sit eget *Betalt*-kryds
 - **Fast spillerliste**: første gang man åbner siden, opretter man sig selv under *Hvem er du?* (med "Er det dig?"-forslag mod dubletter). Holdene vælges derefter fra en dropdown med de oprettede spillere
-- **Alle fire spillere** kan indtaste og rette resultatet bagefter – også hvem der spillede. Man kan også spille *uden drik*
+- **Alle** kan indtaste og rette resultater og krydse *Betalt* af – også for kampe, der er spillet for længe siden, og også hvem der spillede. Booking-overblikket viser de sidste 2 uger, så man kan gå tilbage og rette. Man kan også spille *uden drik*
 - **Taber-animation**: når et resultat gemmes, får taberne (genkendt på navnet) vinderne at se på podiet med NSF-kongekroner og pokal, mens de selv står i regnvejr med den drik, de skylder
 - **Udestående drikke** pr. produkt: hvem skylder hvem, med et *Betalt*-kryds pr. drik
 - **Spillerkort**: tryk på et navn (eller *👤 Min status*) for at se, hvad personen skylder og til hvem, og hvad de har til gode

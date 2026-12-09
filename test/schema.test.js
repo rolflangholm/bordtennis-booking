@@ -194,15 +194,16 @@ test('en kamp kan spilles uden at spille om en drik', async () => {
   assert.equal(r.winner, 'A');
 });
 
-test('alle fire spillere og bookeren kan indtaste og rette – andre kan ikke', async () => {
+test('alle kan indtaste og rette et resultat – også uden nøgle', async () => {
   const { book, rpc } = await setup();
   const { booking, seat_tokens } = await book('10:00', 'Rolf', ['Anne', 'Bo', 'Cecilie']);
   assert.ok(await save(rpc, booking.id, seat_tokens[1])); // Anne (vinder)
   // Bo (taber) kan også rette efter kampen
   const fixed = await save(rpc, booking.id, seat_tokens[2], { p_winner: 'B', p_debts: debts(['Rolf', 'Bo', 'arla']) });
   assert.equal(fixed.winner, 'B');
-  await assert.rejects(save(rpc, booking.id, 'gæt'), /Kun spillerne i kampen/);
-  await assert.rejects(save(rpc, booking.id, null), /Kun spillerne i kampen/);
+  // En kollega uden nøgle (eller med en forkert) må også rette
+  assert.equal((await save(rpc, booking.id, null, { p_winner: 'A', p_debts: debts(['Bo', 'Rolf', 'arla']) })).winner, 'A');
+  assert.equal((await save(rpc, booking.id, 'gæt', { p_score_a: 11, p_score_b: 2 })).score_a, 11);
 });
 
 test('en vinder kan rette resultatet til det andet hold, hvis det blev tastet forkert', async () => {
@@ -233,13 +234,14 @@ test('scoren og holdene valideres', async () => {
   await assert.rejects(save(solo.rpc, s.booking.id, s.owner_token, { p_debts: debts(['Anne', 'Rolf', 'arla']) }), /Begge hold/);
 });
 
-test('hver drik har sit eget betalt-kryds, som spillerne kan sætte', async () => {
+test('hver drik har sit eget betalt-kryds, som alle kan sætte', async () => {
   const { book, rpc } = await setup();
   const { booking, owner_token, seat_tokens } = await book('10:00', 'Rolf', ['Anne', 'Bo', 'Cecilie']);
   const r = await save(rpc, booking.id, owner_token, { p_debts: debts(['Bo', 'Rolf', 'monster'], ['Cecilie', 'Anne', 'arla']) });
   const [d1, d2] = r.debts;
-  await assert.rejects(rpc('set_debt_paid', { p_debt_id: d1.id, p_token: 'gæt', p_paid: true }), /Kun spillerne i kampen/);
-  assert.ok(await rpc('set_debt_paid', { p_debt_id: d1.id, p_token: seat_tokens[2], p_paid: false })); // Bo må gerne
+  // Alle må krydse af – også uden nøgle
+  assert.equal((await rpc('set_debt_paid', { p_debt_id: d1.id, p_token: null, p_paid: true })).debts[0].paid, true);
+  assert.ok(await rpc('set_debt_paid', { p_debt_id: d1.id, p_token: seat_tokens[2], p_paid: false }));
   const after = await rpc('set_debt_paid', { p_debt_id: d2.id, p_token: seat_tokens[1], p_paid: true }); // Anne
   assert.deepEqual(after.debts.map((d) => d.paid), [false, true]);
   // Rettes resultatet uden at ændre den drik, bevares "betalt"
@@ -251,7 +253,7 @@ test('hver drik har sit eget betalt-kryds, som spillerne kan sætte', async () =
   assert.deepEqual(edited.debts.map((d) => [d.stake, d.paid]), [['arla', false], ['arla', true]]);
 });
 
-test('resultatet overlever, at bookingen aflyses, og spillerne kan stadig krydse af', async () => {
+test('resultatet overlever, at bookingen aflyses, og kan stadig rettes og krydses af', async () => {
   const { book, rpc, db } = await setup();
   const { booking, owner_token, seat_tokens } = await book('10:00', 'Rolf', ['Anne', 'Bo']);
   const r = await save(rpc, booking.id, owner_token);
@@ -259,8 +261,18 @@ test('resultatet overlever, at bookingen aflyses, og spillerne kan stadig krydse
   assert.equal((await db.query('select booking_id from results')).rows[0].booking_id, null);
   const paid = await rpc('set_debt_paid', { p_debt_id: r.debts[0].id, p_token: seat_tokens[1], p_paid: true });
   assert.equal(paid.debts[0].paid, true);
-  await assert.rejects(rpc('delete_result', { p_result_id: r.id, p_token: 'gæt' }), /Kun spillerne i kampen/);
-  await rpc('delete_result', { p_result_id: r.id, p_token: seat_tokens[1] });
+  // Resultatet kan stadig rettes, selvom bookingen er væk
+  const fixed = await rpc('save_result', {
+    p_booking_id: null, p_token: null, p_result_id: r.id, p_winner: 'B',
+    p_debts: debts(['Rolf', 'Bo', 'monster']), p_score_a: 7, p_score_b: 11,
+    p_team_a: ['Rolf', 'Anne'], p_team_b: ['Bo', 'Dorte'],
+  });
+  assert.deepEqual([fixed.winner, fixed.team_b, fixed.debts.length], ['B', ['Bo', 'Dorte'], 1]);
+  await assert.rejects(
+    rpc('save_result', { p_booking_id: null, p_token: null, p_result_id: r.id, p_winner: 'A', p_debts: '[]', p_team_a: ['Rolf', 'Ukendt'], p_team_b: ['Bo'] }),
+    /ikke på spillerlisten/,
+  );
+  await rpc('delete_result', { p_result_id: r.id, p_token: null });
   assert.equal((await db.query('select * from result_debts')).rows.length, 0);
 });
 
@@ -340,8 +352,8 @@ test('holdene kan rettes i resultatet, og bookingen følger med', async () => {
   assert.deepEqual(r.team_a, ['Rolf', 'Dorte']);
   const seats = (await db.query('select seats from bookings')).rows[0].seats;
   assert.deepEqual(seats, ['Rolf', 'Dorte', 'Bo', 'Cecilie']);
-  // Annes gamle nøgle virker ikke længere; Bo og bookeren kan stadig rette
-  await assert.rejects(save(rpc, booking.id, seat_tokens[1]), /Kun spillerne i kampen/);
+  // Alle kan stadig rette, også med Annes gamle nøgle
+  assert.ok(await save(rpc, booking.id, seat_tokens[1], { p_team_a: ['Rolf', 'Dorte'], p_team_b: ['Bo', 'Cecilie'], p_debts: '[]' }));
   assert.ok(await save(rpc, booking.id, owner_token, { p_team_a: ['Rolf', 'Dorte'], p_team_b: ['Bo', 'Cecilie'], p_debts: '[]' }));
   // Dorte kan hente nøglen til sin nye plads
   const claimed = await rpc('claim_my_seats', { p_name: 'Dorte' });
