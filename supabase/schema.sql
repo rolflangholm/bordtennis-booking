@@ -271,7 +271,7 @@ begin
   return json_build_object('booking', _bt_public(b));
 end $$;
 
--- Aflys hele bookingen. Kun bookeren.
+-- Aflys hele bookingen. Alle må – også bagud (p_token ignoreres). Et resultat bliver stående.
 create or replace function public.cancel_booking(p_id uuid, p_token text)
 returns json language plpgsql security definer
 set search_path = public
@@ -280,9 +280,6 @@ begin
   perform pg_advisory_xact_lock(hashtext('bordtennis-booking'));
   if not exists (select 1 from bookings where id = p_id) then
     raise exception 'Bookingen findes ikke';
-  end if;
-  if not exists (select 1 from booking_secrets where booking_id = p_id and owner_token = p_token) then
-    raise exception 'Kun den der bookede kan aflyse';
   end if;
   delete from bookings where id = p_id;
   return json_build_object('ok', true);

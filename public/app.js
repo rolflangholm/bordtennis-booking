@@ -192,8 +192,8 @@ function renderSlots() {
           : result
             ? '<span class="tag done">Spillet</span>'
             : '<span class="tag busy">Booket</span>';
-      const owner = isOwner(b);
-      const cancel = owner && !slot.started ? `<button type="button" class="link" data-cancel="${b.id}">Aflys</button>` : '';
+      // Alle kan aflyse – også bagud i overblikket.
+      const cancel = `<button type="button" class="link" data-cancel="${b.id}">Aflys</button>`;
       const resultBtn =
         slot.started && hasTeams(b)
           ? `<button type="button" class="${result ? 'link' : 'primary small'}" data-result-slot="${slot.start}">${result ? 'Ret resultat' : '🏆 Resultat'}</button>`
@@ -467,12 +467,15 @@ async function leave(id, seat) {
 }
 
 async function cancel(id) {
-  if (!confirm('Aflys hele bookingen?')) return;
+  const msg = state.results.get(id)
+    ? 'Aflys bookingen? Resultatet bliver stående på scoreboardet.'
+    : 'Aflys hele bookingen?';
+  if (!confirm(msg)) return;
   try {
     await rpc('cancel_booking', { p_id: id, p_token: tokens.ownerOf(id) });
     delete tokens.bookings[id];
     tokens.save();
-    toast('Bookingen er aflyst – bordet er ledigt igen');
+    toast(state.date < isoDate(new Date()) ? 'Bookingen er aflyst' : 'Bookingen er aflyst – bordet er ledigt igen');
   } catch (err) {
     toast(err.message, true);
   }
@@ -639,7 +642,7 @@ function renderRules() {
     [
       'Aflysning',
       [
-        'Kun den, der bookede, kan aflyse hele kampen, og kun fra den samme browser.',
+        '<b>Alle</b> kan aflyse en booking – også bagud i overblikket. Er kampen spillet, bliver resultatet stående på scoreboardet.',
         'Du kan altid fjerne dig selv fra en kamp med <b>×</b>.',
         'Kan I alligevel ikke spille? Så aflys hurtigst muligt, så andre kan få bordet.',
       ],

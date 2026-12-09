@@ -104,12 +104,17 @@ test('bookeren kan fjerne andre fra sin booking', async () => {
   assert.deepEqual(res.booking.seats, ['Rolf', null, null, null]);
 });
 
-test('kun bookeren kan aflyse', async () => {
+test('alle kan aflyse en booking – også en spillet, hvor resultatet bliver stående', async () => {
   const { book, rpc, db } = await setup();
-  const { booking, owner_token, seat_tokens } = await book('14:00', 'Rolf', ['Anne']);
-  await assert.rejects(rpc('cancel_booking', { p_id: booking.id, p_token: seat_tokens[1] }), /Kun den der bookede/);
-  await rpc('cancel_booking', { p_id: booking.id, p_token: owner_token });
+  const { booking } = await book('14:00', 'Rolf', ['Anne']);
+  await rpc('cancel_booking', { p_id: booking.id, p_token: null });
   assert.equal((await db.query('select * from bookings')).rows.length, 0);
+  const played = await book('10:00', 'Rolf', ['Anne', 'Bo']);
+  await save(rpc, played.booking.id, null);
+  await rpc('cancel_booking', { p_id: played.booking.id, p_token: 'gæt' });
+  const left = (await db.query('select booking_id from results')).rows;
+  assert.deepEqual(left, [{ booking_id: null }]);
+  await assert.rejects(rpc('cancel_booking', { p_id: played.booking.id, p_token: null }), /findes ikke/);
 });
 
 test('max kommende kampe pr. person', async () => {
